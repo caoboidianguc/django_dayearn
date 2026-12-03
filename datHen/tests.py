@@ -41,7 +41,7 @@ class ScheduleDefaultTechTests(_TC):
         self.assertIsNone(r.context['form'].initial.get('technician'))
 
 
-from datetime import date, time, timedelta
+from datetime import date, time, timedelta, datetime
 from django.urls import reverse
 from ledger.models import Khach, Service, KhachVisit
 from datHen.forms import DatHenForm
@@ -350,3 +350,169 @@ class DatHenOverlapViewTests(_TC):
         self.assertEqual(html.count('data-lanes="2"'), 2)
         self.assertIn('data-lane="0"', html)
         self.assertIn('data-lane="1"', html)
+
+
+class RescheduleVisitTests(_TC):
+    """Reschedule copies a visit; the original is left in history."""
+
+    def setUp(self):
+        self.user = _gum().objects.create_user(username='staff', password='pw12345!x')
+        self.tech = _Tech.objects.create(
+            name='Quang', phone='+14045551234', owner=self.user,
+            start_work_at=_time(9, 30), end_work=_time(18, 30),
+        )
+        self.other_tech = _Tech.objects.create(
+            name='Anna', phone='+14045551235', owner=self.user,
+            start_work_at=_time(9, 30), end_work=_time(18, 30),
+        )
+        self.service = Service.objects.create(
+            service='Regular Pedicure', price=30, owner=self.user,
+            category=Service.Category.pedi,
+        )
+        self.other_service = Service.objects.create(
+            service='Gel Manicure', price=40, owner=self.user,
+            category=Service.Category.mani,
+        )
+        self.original_day = date.today()
+        self.khach = Khach.objects.create(
+            full_name='LINH', phone='+14045550000',
+            technician=self.tech, day_comes=self.original_day, time_at=_time(10, 0),
+        )
+        self.paid_at = datetime.now()
+        self.visit = KhachVisit.objects.create(
+            client=self.khach, technician=self.tech,
+            day_comes=self.original_day, time_at=_time(10, 0),
+            status=KhachVisit.Status.phone,
+            isPaid=True,
+            get_paid_at=self.paid_at,
+            total_spent=30,
+        )
+        self.visit.services.add(self.service)
+        self.url = _rev('datHen:reschedule_visit', kwargs={'pk': self.visit.pk})
+        self.new_day = date.today() + timedelta(days=2)
+
+    def _original_snapshot(self):
+        self.visit.refresh_from_db()
+        return {
+            'day': self.visit.day_comes,
+            'time': self.visit.time_at,
+            'tech': self.visit.technician_id,
+            'status': self.visit.status,
+            'paid': self.visit.isPaid,
+            'paid_at': self.visit.get_paid_at,
+            'spent': self.visit.total_spent,
+            'services': list(self.visit.services.order_by('id').values_list('id', flat=True)),
+        }
+
+    def test_login_is_required(self):
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('/accounts/login/', r.url)
+        r = self.client.post(self.url, {
+            'day_comes': self.new_day.isoformat(),
+            'time_at': '14:00',
+            'technician': self.tech.pk,
+            'services': [self.service.pk],
+        })
+        self.assertEqual(r.status_code, 302)
+        self.assertIn('/accounts/login/', r.url)
+        self.assertEqual(KhachVisit.objects.filter(client=self.khach).count(), 1)
+
+    def test_board_popup_has_remove_and_reschedule_side_by_side(self):
+        self.client.force_login(self.user)
+        r = self.client.get(_rev('datHen:listHen'), {'date': self.original_day.isoformat()})
+        self.assertEqual(r.status_code, 200)
+        html = r.content.decode()
+        self.assertIn('visit-popup-actions', html)
+        self.assertIn('>Remove</a>', html)
+        self.assertIn('>Reschedule</a>', html)
+        self.assertNotIn('Remove Appointment', html)
+        self.assertIn(self.visit.get_reschedule_url(), html)
+        # Both action buttons are siblings inside the same row wrapper
+        actions_start = html.index('visit-popup-actions')
+        actions_chunk = html[actions_start:actions_start + 400]
+        self.assertLess(actions_chunk.index('>Remove</a>'), actions_chunk.index('>Reschedule</a>'))
+        self.assertIn('btn-sm', actions_chunk)
+
+    def test_form_is_prefilled_from_the_original_visit(self):
+        self.client.force_login(self.user)
+        r = self.client.get(self.url)
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'service-choices-staff')
+        form = r.context['form']
+        self.assertEqual(form.initial['day_comes'], self.original_day)
+        self.assertEqual(form.initial['time_at'], _time(10, 0))
+        self.assertEqual(form.initial['technician'], self.tech)
+        self.assertEqual(list(form.initial['services']), [self.service])
+        self.assertContains(r, f'<option value="{self.tech.pk}" selected>')
+        self.assertContains(r, f'value="{self.other_tech.pk}"')
+        self.assertRegex(
+            r.content.decode(),
+            r'checked[^>]*value="%s"|value="%s"[^>]*checked' % (self.service.pk, self.service.pk),
+        )
+
+    def test_creates_a_new_visit_and_keeps_the_original(self):
+        self.client.force_login(self.user)
+        before = self._original_snapshot()
+        r = self.client.post(self.url, {
+            'day_comes': self.new_day.isoformat(),
+            'time_at': '14:00',
+            'technician': self.tech.pk,
+            'services': [self.other_service.pk],
+        })
+        self.assertEqual(r.status_code, 302)
+        self.assertIn(f'date={self.new_day.isoformat()}', r.url)
+        self.assertEqual(self._original_snapshot(), before)
+        self.assertEqual(KhachVisit.objects.filter(client=self.khach).count(), 2)
+        new = KhachVisit.objects.exclude(pk=self.visit.pk).get(client=self.khach)
+        self.assertEqual(new.day_comes, self.new_day)
+        self.assertEqual(new.time_at, _time(14, 0))
+        self.assertEqual(new.technician, self.tech)
+        self.assertEqual(list(new.services.all()), [self.other_service])
+        self.assertFalse(new.isPaid)
+        self.assertIsNone(new.get_paid_at)
+        self.assertEqual(new.status, KhachVisit.Status.phone)
+        self.assertEqual(float(new.total_spent), 40)
+
+    def test_can_change_technician_on_the_new_visit(self):
+        self.client.force_login(self.user)
+        before = self._original_snapshot()
+        r = self.client.post(self.url, {
+            'day_comes': self.new_day.isoformat(),
+            'time_at': '14:00',
+            'technician': self.other_tech.pk,
+            'services': [self.other_service.pk],
+        })
+        self.assertEqual(r.status_code, 302)
+        self.assertEqual(self._original_snapshot(), before)
+        new = KhachVisit.objects.exclude(pk=self.visit.pk).get(client=self.khach)
+        self.assertEqual(new.technician, self.other_tech)
+        self.assertEqual(self.visit.technician, self.tech)
+        board = self.client.get(_rev('datHen:listHen'), {'date': self.new_day.isoformat()})
+        self.assertEqual(board.status_code, 200)
+        html = board.content.decode()
+        # New visit sits in the chosen tech's column so overlap/lane packing uses that tech
+        def lane_html(tech):
+            start = html.index(f'id="lane_tech_{tech.pk}"')
+            nxt = html.find('class="tech-column"', start + 1)
+            end = nxt if nxt != -1 else len(html)
+            return html[start:end]
+        self.assertIn(f'id="client_{new.pk}"', lane_html(self.other_tech))
+        self.assertNotIn(f'id="client_{new.pk}"', lane_html(self.tech))
+        self.assertIn(f'id="client_{new.pk}"', html)
+        # Original day still shows the kept visit under the original tech
+        old_board = self.client.get(_rev('datHen:listHen'), {'date': self.original_day.isoformat()})
+        self.assertContains(old_board, f'id="client_{self.visit.pk}"')
+        self.assertContains(old_board, f'id="lane_tech_{self.tech.pk}"')
+
+    def test_late_time_is_rejected_and_nothing_is_created(self):
+        self.client.force_login(self.user)
+        r = self.client.post(self.url, {
+            'day_comes': self.new_day.isoformat(),
+            'time_at': '22:00',
+            'technician': self.tech.pk,
+            'services': [self.service.pk],
+        })
+        self.assertEqual(r.status_code, 200)
+        self.assertEqual(KhachVisit.objects.filter(client=self.khach).count(), 1)
+        self.assertTrue(r.context['form'].errors.get('time_at'))
