@@ -137,7 +137,7 @@
                        data-bs-trigger="focus" data-bs-toggle="popover"
                        data-bs-title="{{ khach.client.phone_formatted }}"
                        data-bs-html="true"
-                       data-bs-content='<div><a href="{{ khach.get_cancel_url }}" class="btn btn-danger" role="button">Remove Appointment</a><p>Tag: {{ khach.client.tag | default:"" }}</p><a href="{{ khach.get_visit_detail_url }}" class="btn btn-primary" role="button">Detail</a><p>{{ khach.client.desc | default:"" }}</p></div>'>
+                       data-bs-content='<div class="visit-popup"><div class="visit-popup-actions"><a href="{{ khach.get_cancel_url }}" class="btn btn-danger btn-sm" role="button">Remove</a><a href="{{ khach.get_reschedule_url }}" class="btn btn-warning btn-sm" role="button">Reschedule</a></div><p>Tag: {{ khach.client.tag | default:"" }}</p><a href="{{ khach.get_visit_detail_url }}" class="btn btn-primary" role="button">Detail</a><p>{{ khach.client.desc | default:"" }}</p></div>'>
                         <div class="card-body appt-body">
                             <h6 class="card-title text-info mb-0">{{ khach }}</h6>
                             <div class="appt-times">

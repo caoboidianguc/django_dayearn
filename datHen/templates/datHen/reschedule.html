@@ -1,0 +1,60 @@
+{% extends 'base.html' %}
+{% load crispy_forms_tags %}
+{% load humanize %}
+{% load static %}
+
+{% block nutPhu %}
+<div class="d-flex flex-row">
+    <div class="nav-item">
+        <a class="nav-link" href="{% url 'datHen:client_detail' visit.client.id %}"><span>Client Detail</span></a>
+    </div>
+</div>
+{% endblock nutPhu %}
+
+{% block heading %}
+    <h1 class='title'>Reschedule {{ visit }} Visit</h1>
+{% endblock heading %}
+
+{% block content %}
+
+    <p class="mb-3">A new visit will be created. The original visit on {{ visit.day_comes }} at {{ visit.time_at|time:"g:i A" }} will be kept.</p>
+
+    <form method="post">
+        <div class="row g3">
+        {% csrf_token %}
+            <div class="col-md-6 mb-3">
+                {{ form.technician | as_crispy_field }}
+                {{ form.day_comes | as_crispy_field }}
+                {{ form.time_at | as_crispy_field }}
+            </div>
+            <div class="col mb-2 service-choices-staff">
+                {{ form.services | as_crispy_field }}
+            </div>
+        </div>
+        <div class="mt-3">
+            <input type="submit" value="Reschedule" class="btn btn-primary px-4" role="button">
+            <input type="button" onclick="window.location='{% url 'datHen:listHen' %}';" value="Cancel" class="btn btn-muted" role="button">
+        </div>
+    </form>
+    <script>
+        function updateScheduleTimeBounds() {
+            var dateInput = document.getElementById('id_day_comes');
+            var timeInput = document.getElementById('id_time_at');
+            if (!timeInput) { return; }
+            var max = '19:30';
+            if (dateInput && dateInput.value) {
+                var day = new Date(dateInput.value + 'T00:00:00').getDay();
+                if (day === 0 || day === 6) { max = '19:00'; }
+            }
+            timeInput.min = '09:30';
+            timeInput.max = max;
+        }
+        updateScheduleTimeBounds();
+        var dayInput = document.getElementById('id_day_comes');
+        if (dayInput) { dayInput.addEventListener('change', updateScheduleTimeBounds); }
+    </script>
+
+{% endblock content %}
+
+{% block footer %}
+{% endblock footer %}

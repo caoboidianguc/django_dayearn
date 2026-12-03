@@ -3,9 +3,10 @@ from django.shortcuts import render, redirect, get_object_or_404
 from ledger.models import Khach, Technician, Service, KhachVisit
 from django.views.generic import View
 from django.views.generic.edit import UpdateView, DeleteView
-from django.urls import reverse_lazy
+from django.urls import reverse, reverse_lazy
 from .forms import (UserExistClientForm, ExistClientForm, DateForm, ThirdForm, DatHenForm,
-                    ThirdFormExist, ServicesChoiceForm, KhachDetailForm, VisitForm, DatePickerInput)
+                    ThirdFormExist, ServicesChoiceForm, KhachDetailForm, VisitForm, DatePickerInput,
+                    RescheduleVisitForm)
 from datetime import timedelta, date, datetime, time
 from django.contrib import messages
 from django.core.mail import EmailMessage
@@ -898,4 +899,54 @@ class ScheduleViewUser(LoginRequiredMixin, View):
         utils.saveKhachVisit(client, day_comes, time_at, services, tech, visit_status)
         messages.success(request, f"{form.instance.full_name} was scheduled successfully on {day_comes} at {time_at}.")
         return redirect(self.success_url)
+
+class RescheduleVisitView(LoginRequiredMixin, View):
+    """Create a new visit from an existing one. The original visit is kept."""
+    template = "datHen/reschedule.html"
+
+    def get_visit(self):
+        return get_object_or_404(
+            KhachVisit.objects.select_related('client', 'technician').prefetch_related('services'),
+            pk=self.kwargs['pk'],
+        )
+
+    def get(self, request, pk):
+        visit = self.get_visit()
+        today = date.today()
+        initial_day = visit.day_comes if visit.day_comes >= today else today
+        form = RescheduleVisitForm(initial={
+            'day_comes': initial_day,
+            'time_at': visit.time_at,
+            'technician': visit.technician,
+            'services': list(visit.services.all()),
+        })
+        return render(request, self.template, {
+            'form': form,
+            'visit': visit,
+        })
+
+    def post(self, request, pk):
+        visit = self.get_visit()
+        form = RescheduleVisitForm(request.POST)
+        if not form.is_valid():
+            return render(request, self.template, {'form': form, 'visit': visit})
+        day_comes = form.cleaned_data['day_comes']
+        time_at = form.cleaned_data['time_at']
+        services = form.cleaned_data['services']
+        tech = form.cleaned_data['technician']
+        status = visit.status
+        if status == KhachVisit.Status.cancel:
+            status = KhachVisit.Status.phone
+        utils.saveKhachVisit(visit.client, day_comes, time_at, services, tech, status)
+        client = visit.client
+        client.day_comes = day_comes
+        client.time_at = time_at
+        client.technician = tech
+        client.save()
+        client.services.set(services)
+        messages.success(
+            request,
+            f"{visit.client.full_name} was rescheduled successfully on {day_comes} at {time_at}. The original visit was kept.",
+        )
+        return redirect(f"{reverse('datHen:listHen')}?date={day_comes.isoformat()}")
 
