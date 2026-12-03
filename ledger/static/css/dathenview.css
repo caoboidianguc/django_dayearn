@@ -348,3 +348,20 @@ div.container_tech #tech {
     padding: 1px;
     text-decoration: none;
 }
+
+/* Visit card popup: keep Remove and Reschedule on one row, including phones */
+.popover {
+    max-width: min(320px, calc(100vw - 16px));
+}
+.popover .visit-popup-actions {
+    display: flex;
+    flex-direction: row;
+    flex-wrap: nowrap;
+    align-items: center;
+    gap: 0.4rem;
+    margin-bottom: 0.5rem;
+}
+.popover .visit-popup-actions .btn {
+    white-space: nowrap;
+    flex: 0 0 auto;
+}
