@@ -211,3 +211,46 @@ class VisitForm(forms.ModelForm):
         }), label="Time of Visit"
         )
     services = forms.ModelMultipleChoiceField(queryset=service_queryset ,widget=forms.CheckboxSelectMultiple())
+
+
+class RescheduleVisitForm(forms.Form):
+    day_comes = forms.DateField(
+        widget=ChonNgay(attrs={'min': date.today()}),
+        label="Please Pick a date"
+    )
+    technician = forms.ModelChoiceField(
+        queryset=Technician.objects.all(),
+        required=True,
+        label="Technician",
+    )
+    time_at = forms.TimeField(
+        input_formats=["%H:%M"],
+        widget=forms.TimeInput(attrs={
+            "type": "time",
+            "min": "09:30",
+            "max": "19:30",
+            "class": "form-control",
+        }, format="%H:%M"),
+        label="Time of Visit"
+    )
+    services = forms.ModelMultipleChoiceField(
+        queryset=service_queryset,
+        widget=forms.CheckboxSelectMultiple(),
+    )
+
+    def clean(self):
+        cleaned_data = super().clean()
+        time_at = cleaned_data.get('time_at')
+        day_comes = cleaned_data.get('day_comes')
+        if day_comes and day_comes < date.today():
+            self.add_error('day_comes', "Please pick today or a future date.")
+        if time_at:
+            min_t, max_t = schedule_time_bounds(day_comes)
+            if time_at < min_t or time_at > max_t:
+                self.add_error(
+                    'time_at',
+                    "Please pick a time between "
+                    f"{format_ampm(min_t)} and {format_ampm(max_t)} "
+                    "(working hours plus 1 hour).",
+                )
+        return cleaned_data
