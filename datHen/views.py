@@ -8,6 +8,8 @@ from .forms import (UserExistClientForm, ExistClientForm, DateForm, ThirdForm, D
                     ThirdFormExist, ServicesChoiceForm, KhachDetailForm, VisitForm, DatePickerInput,
                     RescheduleVisitForm)
 from datetime import timedelta, date, datetime, time
+from zoneinfo import ZoneInfo
+from django.conf import settings
 from django.contrib import messages
 from django.core.mail import EmailMessage
 from django.contrib.auth.mixins import LoginRequiredMixin
@@ -302,13 +304,30 @@ def _service_duration_minutes(services):
     return sum(service.time_perform.total_seconds() for service in services) / 60
 
 
+# Clients booking online for today must pick a time at least this far ahead.
+BOOKING_LEAD_MINUTES = 60
+
+
+def _shop_now():
+    """Current time at the shop (South Carolina), naive, whatever the server clock's zone."""
+    return datetime.now(ZoneInfo(settings.TIME_ZONE)).replace(tzinfo=None)
+
+
+def _client_booking_too_soon(booking_date, time_at):
+    """True if a same-day client booking is sooner than BOOKING_LEAD_MINUTES from now."""
+    now = _shop_now()
+    if booking_date != now.date() or not time_at:
+        return False
+    earliest = now + timedelta(minutes=BOOKING_LEAD_MINUTES)
+    if earliest.date() != now.date():
+        return True
+    return time_at < earliest.time()
+
+
 def _available_times(tech, booking_date, services):
     time_perform = _service_duration_minutes(services)
     available = list(tech.get_available_with(ngay=booking_date, thoigian=time_perform))
-    if booking_date == date.today():
-        cutoff = datetime.now() + timedelta(minutes=30)
-        available = [slot for slot in available if slot > cutoff.time()]
-    return available
+    return [slot for slot in available if not _client_booking_too_soon(booking_date, slot)]
 
 
 def _annotate_tech_off_notices(techs):
@@ -569,6 +588,11 @@ class ExistThirdStep(View):
             context = _third_step_context(state)
             context['form'] = form
             return render(request, self.template, context)
+        if _client_booking_too_soon(state['booking_date'], form.cleaned_data.get('time_at')):
+            form.add_error('time_at', f"Please pick a time at least {BOOKING_LEAD_MINUTES} minutes from now.")
+            context = _third_step_context(state)
+            context['form'] = form
+            return render(request, self.template, context)
         if not state['available']:
             context = _third_step_context(state)
             context['form'] = form
@@ -684,6 +708,11 @@ class ThirdStep(View):
             )
         form = ThirdForm(request.POST)
         if not form.is_valid():
+            context = _third_step_context(state)
+            context['form'] = form
+            return render(request, self.template, context)
+        if _client_booking_too_soon(state['booking_date'], form.cleaned_data.get('time_at')):
+            form.add_error('time_at', f"Please pick a time at least {BOOKING_LEAD_MINUTES} minutes from now.")
             context = _third_step_context(state)
             context['form'] = form
             return render(request, self.template, context)

@@ -516,3 +516,123 @@ class RescheduleVisitTests(_TC):
         self.assertEqual(r.status_code, 200)
         self.assertEqual(KhachVisit.objects.filter(client=self.khach).count(), 1)
         self.assertTrue(r.context['form'].errors.get('time_at'))
+
+
+from unittest import mock as _mock
+
+
+class ClientBookingLeadTimeTests(_TC):
+    """Online clients booking for today must pick a time at least 60 minutes ahead."""
+
+    TODAY = date(2026, 12, 16)  # a Wednesday
+    NOW = datetime(2026, 12, 16, 14, 45)
+
+    def setUp(self):
+        self.user = _gum().objects.create_user(username='staff', password='pw12345!x')
+        self.tech = _Tech.objects.create(
+            name='Quang', phone='+14045551234', owner=self.user,
+            start_work_at=_time(9, 30), end_work=_time(18, 30),
+        )
+        self.service = Service.objects.create(
+            service='Regular Pedicure', price=30, owner=self.user,
+            category=Service.Category.pedi,
+        )
+        patcher = _mock.patch('datHen.views._shop_now', return_value=self.NOW)
+        patcher.start()
+        self.addCleanup(patcher.stop)
+
+    def _session(self, day, exist_client=None):
+        session = self.client.session
+        if exist_client is None:
+            session['id'] = str(self.tech.pk)
+        else:
+            session['client_id'] = exist_client.pk
+            session['tech_id'] = str(self.tech.pk)
+        session['date'] = str(day)
+        session['service_ids'] = [self.service.pk]
+        session.save()
+
+    def _options(self, html):
+        import re
+        return re.findall(r'<option value="(\d\d:\d\d)">', html)
+
+    def _get(self, day, exist=False):
+        name = 'datHen:third_step_exist' if exist else 'datHen:third_step'
+        r = self.client.get(_rev(name), {'dichvu': self.service.pk})
+        self.assertEqual(r.status_code, 200)
+        return self._options(r.content.decode())
+
+    def _post(self, time_at, exist=False):
+        if exist:
+            return self.client.post(_rev('datHen:third_step_exist'), {
+                'time_at': time_at, 'status': 'Confirmed', 'technician': self.tech.pk,
+            })
+        return self.client.post(_rev('datHen:third_step'), {
+            'time_at': time_at, 'full_name': 'Lead Test', 'phone': '4045550199',
+            'status': 'Confirmed', 'technician': self.tech.pk,
+        })
+
+    def test_today_hides_slots_less_than_60_minutes_ahead(self):
+        self._session(self.TODAY)
+        options = self._get(self.TODAY)
+        self.assertTrue(options)
+        self.assertEqual(options[0], '15:45')
+        for hidden in ('14:45', '15:00', '15:15', '15:30'):
+            self.assertNotIn(hidden, options)
+
+    def test_today_existing_client_flow_hides_same_slots(self):
+        khach = Khach.objects.create(
+            full_name='LINH', phone='+14045550000',
+            technician=self.tech, day_comes=self.TODAY, time_at=_time(10, 0),
+        )
+        self._session(self.TODAY, exist_client=khach)
+        options = self._get(self.TODAY, exist=True)
+        self.assertTrue(options)
+        self.assertEqual(options[0], '15:45')
+
+    def test_today_post_under_60_minutes_is_rejected(self):
+        self._session(self.TODAY)
+        r = self._post('15:30')
+        self.assertEqual(r.status_code, 200)
+        self.assertContains(r, 'at least 60 minutes from now')
+        self.assertFalse(KhachVisit.objects.filter(day_comes=self.TODAY, time_at=_time(15, 30)).exists())
+
+    def test_today_post_in_the_past_is_rejected(self):
+        self._session(self.TODAY)
+        self._post('10:00')
+        self.assertFalse(KhachVisit.objects.filter(day_comes=self.TODAY, time_at=_time(10, 0)).exists())
+
+    def test_today_existing_client_post_under_60_minutes_is_rejected(self):
+        khach = Khach.objects.create(
+            full_name='LINH', phone='+14045550000',
+            technician=self.tech, day_comes=self.TODAY, time_at=_time(10, 0),
+        )
+        self._session(self.TODAY, exist_client=khach)
+        r = self._post('15:00', exist=True)
+        self.assertContains(r, 'at least 60 minutes from now')
+        self.assertFalse(KhachVisit.objects.filter(day_comes=self.TODAY, time_at=_time(15, 0)).exists())
+
+    def test_today_post_exactly_60_minutes_ahead_is_allowed(self):
+        self._session(self.TODAY)
+        r = self._post('15:45')
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(KhachVisit.objects.filter(day_comes=self.TODAY, time_at=_time(15, 45)).exists())
+
+    def test_future_day_is_unaffected(self):
+        tomorrow = self.TODAY + timedelta(days=1)
+        self._session(tomorrow)
+        options = self._get(tomorrow)
+        self.assertEqual(options[0], '09:30')
+        r = self._post('10:00')
+        self.assertEqual(r.status_code, 302)
+        self.assertTrue(KhachVisit.objects.filter(day_comes=tomorrow, time_at=_time(10, 0)).exists())
+
+    def test_late_night_leaves_no_same_day_slots(self):
+        from datHen.views import _client_booking_too_soon
+        with _mock.patch('datHen.views._shop_now', return_value=datetime(2026, 12, 16, 23, 30)):
+            self.assertTrue(_client_booking_too_soon(self.TODAY, _time(23, 45)))
+            self.assertFalse(_client_booking_too_soon(self.TODAY + timedelta(days=1), _time(9, 30)))
+
+    def test_shop_now_uses_new_york_time(self):
+        from django.conf import settings
+        self.assertEqual(settings.TIME_ZONE, 'America/New_York')
